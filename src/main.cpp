@@ -42,6 +42,8 @@ ftl
   --hint-noise=F        fdp: probability a host hint is wrong (default 0)
   --hint-mode=NAME      fdp: random | coarse (default random)
   --fdp-gc=NAME         fdp: persistent | initial isolation (default persistent)
+  --trust-min=F         fdp-trust: follow a hint group while its decayed hit rate
+                        is at least F, else use SepBIT's host rule (default 0.9)
   --gc-threshold=N      free-block low watermark, 0 = auto
   --gc-soft=N           paced GC: below watermark + N free blocks, collect one
                         victim per host write (0 = off)
@@ -188,6 +190,16 @@ void print_json(const FtlConfig& cfg, const Ftl& ftl, const std::string& workloa
                 (unsigned long long)ml->features().state_bytes());
     std::printf("  \"model_gc\": %s,\n", ml->model_gc() ? "true" : "false");
   }
+  if (auto* ft = dynamic_cast<const FdpTrustPlacement*>(&ftl.placement())) {
+    const uint64_t all = ft->followed() + ft->fell_back();
+    std::printf("  \"hint_followed_frac\": %.4f,\n",
+                all ? static_cast<double>(ft->followed()) / all : 0.0);
+    std::printf("  \"hint_hit_rate\": [");
+    for (int g = 0; g < kLifetimeClasses; ++g) {
+      std::printf("%s%.3f", g ? ", " : "", ft->hit_rate(g));
+    }
+    std::printf("],\n");
+  }
   std::printf("  \"trace_wrapped_requests\": %llu\n", (unsigned long long)wrapped);
   std::printf("}\n");
 }
@@ -241,6 +253,7 @@ int main(int argc, char** argv) {
     if (fdp_gc != "persistent" && fdp_gc != "initial") {
       throw std::invalid_argument("--fdp-gc must be persistent or initial");
     }
+    const double trust_min = a.num("trust-min", 0.9);
     const std::string model = a.str("model", "");
     const std::string ml_gc = a.str("ml-gc", "age");
     const std::string ell_splits = a.str("ell-splits", "4,16");
@@ -284,6 +297,7 @@ int main(int argc, char** argv) {
     popt.hint_noise = hint_noise;
     popt.hint_mode = hint_mode;
     popt.fdp_persistent = fdp_gc == "persistent";
+    popt.trust_min = trust_min;
     popt.seed = seed;
     popt.model_path = model;
     popt.ml_gc = ml_gc;

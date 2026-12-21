@@ -245,6 +245,54 @@ void test_oracle_and_hints() {
   CHECK(fdp_noisy_initial < fdp_noisy);  // device-side regrouping repairs bad hints
 }
 
+// fdp-trust follows good hints, drops bad ones, and stays consistent.
+void test_fdp_trust() {
+  struct Out { double waf, followed; };
+  auto run_case = [](const std::string& placement, double noise, double trust_min,
+                     bool verify) {
+    FtlConfig cfg;
+    cfg.geo.num_blocks = 1024;
+    cfg.geo.pages_per_block = 128;
+    cfg.op_ratio = 0.14;
+    cfg.placement = placement;
+    cfg.verify = verify;
+    const uint64_t n = Ftl::logical_pages_for(cfg);
+    ZipfWorkload wl(n, 0.99, 21);
+    Recording rec = record_synthetic(wl, n, true, 2 * n, 4 * n);
+    PlacementOptions popt;
+    popt.logical_pages = n;
+    popt.hint_noise = noise;
+    popt.fdp_persistent = false;
+    popt.trust_min = trust_min;
+    if (placement_needs_future(placement)) {
+      popt.death = std::make_shared<const DeathTimes>(death_times(rec, n));
+    }
+    Ftl ftl(cfg, make_victim_policy("greedy"), make_placement(placement, popt));
+    replay(ftl, rec, {verify, verify ? 50000u : 0u, 2});
+    if (verify) ftl.check_invariants();
+    double followed = -1;
+    if (auto* ft = dynamic_cast<const FdpTrustPlacement*>(&ftl.placement())) {
+      followed = static_cast<double>(ft->followed()) / (ft->followed() + ft->fell_back());
+    }
+    return Out{ftl.stats().waf(), followed};
+  };
+  Out perfect = run_case("fdp-trust", 0.0, 0.9, true);
+  Out noisy = run_case("fdp-trust", 0.5, 0.9, true);
+  Out never = run_case("fdp-trust", 0.5, 1.01, false);
+  double sepbit = run_case("sepbit", 0, 0, false).waf;
+  double fdp_noisy = run_case("fdp", 0.5, 0, false).waf;
+  std::printf("    perfect %.3f (followed %.3f)  50%% noise %.3f (followed %.3f)\n",
+              perfect.waf, perfect.followed, noisy.waf, noisy.followed);
+  std::printf("    never trust %.3f (followed %.3f)  sepbit %.3f  fdp-initial 50%% %.3f\n",
+              never.waf, never.followed, sepbit, fdp_noisy);
+  CHECK(perfect.followed > 0.999);  // perfect hints are never doubted
+  CHECK(perfect.waf < sepbit);
+  CHECK(noisy.followed < perfect.followed);
+  CHECK(noisy.waf < fdp_noisy);     // dropping bad hints beats following them
+  // Followed only before any evidence: the sequential fill (1 of 7 capacities).
+  CHECK(never.followed < 0.2);
+}
+
 // Hand-written stump: write_count (feature 2) <= 3 -> class 4, else class 0.
 void test_ml_placement() {
   const std::string path = "build/test_stump.tree";
@@ -529,6 +577,7 @@ int main() {
       {"death times", test_death_times},
       {"replay == streaming run", test_replay_matches_run},
       {"oracle and FDP hints", test_oracle_and_hints},
+      {"FDP with a trust check", test_fdp_trust},
       {"decision tree + ml placement", test_ml_placement},
       {"DRAM-less map cache", test_map_cache},
       {"power-loss L2P rebuild", test_power_loss_rebuild},
