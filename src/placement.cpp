@@ -122,8 +122,81 @@ int FdpPlacement::gc_stream(Lpn, Time now, Time data_time, int victim_stream) {
   return gc_age_stream(now, data_time, capacity_);
 }
 
+FdpTrustPlacement::FdpTrustPlacement(std::shared_ptr<const DeathTimes> death,
+                                     uint64_t capacity, double noise,
+                                     const std::string& mode, double trust_min,
+                                     uint64_t seed)
+    : fdp_(std::move(death), capacity, noise, mode, false, seed),
+      capacity_(capacity),
+      coarse_(mode == "coarse"),
+      trust_min_(trust_min) {}
+
+void FdpTrustPlacement::init(uint64_t logical_pages) {
+  hint_.assign(logical_pages, kNoHint);
+}
+
+int FdpTrustPlacement::expected(int lifetime_cls) const {
+  if (coarse_) return lifetime_cls <= 1 ? 0 : kLifetimeClasses - 1;
+  return lifetime_cls;
+}
+
+void FdpTrustPlacement::score(int group, bool hit) {
+  total_[group] += 1;
+  hits_[group] += hit ? 1 : 0;
+  ++events_[group];
+  if (total_[group] >= kTrustWindow) {
+    total_[group] /= 2;
+    hits_[group] /= 2;
+  }
+}
+
+bool FdpTrustPlacement::trusted(int group) const {
+  // Believe the host until there is evidence (FDP's default). Doubting first
+  // was tried: it protects SepBIT's floor but sends the initial fill to the
+  // wrong blocks, and perfect hints went from 1.81 to 2.99 (greedy, Zipf).
+  if (events_[group] < kMinEvidence) return true;
+  return hits_[group] >= trust_min_ * total_[group];
+}
+
+double FdpTrustPlacement::hit_rate(int group) const {
+  return total_[group] > 0 ? hits_[group] / total_[group] : -1.0;
+}
+
+int FdpTrustPlacement::host_stream(const HostWrite& w) {
+  uint8_t& last = hint_[w.lpn];
+  if (last != kNoHint && w.prev_write_time != kNever) {
+    const int truth = lifetime_class(w.now - w.prev_write_time, capacity_);
+    score(last, expected(truth) == last);
+  }
+  const int hint = fdp_.host_stream(w);
+  last = static_cast<uint8_t>(hint);
+  if (trusted(hint)) {
+    ++followed_;
+    return hint;
+  }
+  ++fell_back_;
+  return kLifetimeClasses + sep_.host_stream(w);  // SepBIT class 0 or 1
+}
+
+int FdpTrustPlacement::gc_stream(Lpn lpn, Time now, Time data_time, int victim_stream) {
+  uint8_t& h = hint_[lpn];
+  // Still alive past the hint's upper bound: the hint was too short.
+  if (h != kNoHint && expected(lifetime_class(now - data_time, capacity_)) > h) {
+    score(h, false);
+    h = kNoHint;  // judged; its overwrite gives no second vote
+  }
+  const bool from_short = victim_stream == 0 || victim_stream == kLifetimeClasses;
+  // SepBIT (2 host groups) numbers its GC classes 2..5.
+  return kLifetimeClasses + 2 + (sep_.gc_stream(lpn, now, data_time, from_short ? 0 : 1) - 2);
+}
+
+void FdpTrustPlacement::on_victim(int victim_stream, Time open_time, Time now) {
+  const bool from_short = victim_stream == 0 || victim_stream == kLifetimeClasses;
+  if (from_short) sep_.on_victim(0, open_time, now);
+}
+
 bool placement_needs_future(const std::string& name) {
-  return name == "oracle" || name == "fdp";
+  return name == "oracle" || name == "fdp" || name == "fdp-trust";
 }
 
 std::unique_ptr<Placement> make_placement(const std::string& name,
@@ -141,6 +214,10 @@ std::unique_ptr<Placement> make_placement(const std::string& name,
   if (name == "fdp") {
     return std::make_unique<FdpPlacement>(opt.death, opt.logical_pages, opt.hint_noise,
                                           opt.hint_mode, opt.fdp_persistent, opt.seed);
+  }
+  if (name == "fdp-trust") {
+    return std::make_unique<FdpTrustPlacement>(opt.death, opt.logical_pages, opt.hint_noise,
+                                               opt.hint_mode, opt.trust_min, opt.seed);
   }
   if (name == "ml") {
     if (opt.model_path.empty()) throw std::invalid_argument("ml placement needs --model");
