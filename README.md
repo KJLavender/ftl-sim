@@ -338,8 +338,9 @@ read, called the KV cache. Saving them lets the next turn skip that work, but
 they are huge, so servers spill them to SSDs. The
 [Gandalf paper](https://arxiv.org/abs/2610.30791) (October 2026) estimates that
 this can use up a drive in days to months. Its simulator takes WAF as 1 and
-says the lifetimes may therefore be too long. I checked that with a real FTL,
-and they come out too short instead.
+says the lifetimes may therefore be too long. (The authors did check it against
+an SSD emulator at small scale, but don't report a WAF.) I measured the WAF with
+a simulated FTL, and the lifetimes come out too short instead.
 
 The reason is what "rated endurance" means. A drive rated for 1 drive write per
 day (DWPD) is rated for small random writes, which already include a lot of
@@ -397,6 +398,10 @@ How far to trust this:
   paper needs 130 and 274. On Claude Code, LRU misses 4.2% here and 4.7% in the
   paper. Other numbers differ more: the paper's LRU writes twice as much on Qwen
   chat, because my cache doesn't rewrite data that is still on the SSD.
+- Don't take the Claude Code days literally. With WAF as 1, the paper gets about
+  4 months for LRU with Kimi-K3 and I get 29 days. I start all sessions within
+  one day, and a slower pace would stretch both of my columns alike. The
+  ratio between the columns is the more reliable result.
 - The lifetime model trusts one vendor's spec, and that spec calls its values a
   theoretical maximum. It also takes sequential writes as WAF 1.
 - Lifetime uses average wear. In longer runs the most-worn block had 1.2–1.4×
