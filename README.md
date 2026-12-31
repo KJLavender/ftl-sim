@@ -26,7 +26,7 @@ A longer write-up of the results (in Traditional Chinese): [docs/article.zh-TW.m
 ## What it can do
 
 - Page-level mapping, TRIM, three GC policies (`greedy`, `cost-benefit`, `fifo`).
-- Data placement (where each write goes): no separation, write-count rule, [SepBIT](https://www.usenix.org/conference/fast22/presentation/wang) (a published rule-based method used in production at Alibaba), an "oracle" that knows the future (upper bound), NVMe FDP host hints, and a decision-tree predictor.
+- Data placement (where each write goes): no separation, write-count rule, [SepBIT](https://www.usenix.org/conference/fast22/presentation/wang) (a published rule-based method used in production at Alibaba), an "oracle" that knows the future (upper bound), NVMe FDP host hints (with an optional check that drops bad hints), and a decision-tree predictor.
 - Wear leveling (keeping erase counts even across blocks): dynamic and static.
 - A DRAM-less mode that caches only part of the mapping table and counts the extra map reads and writes.
 - Host write latency under GC, with burst or paced GC.
@@ -441,6 +441,46 @@ python3 scripts/kv_endurance.py qwen qwen_traceA_blksz_16.jsonl   # from alibaba
 python3 scripts/kv_endurance.py cc traces.jsonl                   # from semianalysisai/cc-traces-weka-062126 (1.8 GB)
 uv run scripts/plots.py                                           # kv_ratio.png
 ```
+
+### FDP: what if the host's hints are wrong?
+
+With NVMe FDP, the host tells the drive which data will die together. Good hints
+help a lot, bad ones hurt. `--placement=fdp-trust` lets the drive check: it
+remembers the last hint for each page (1 byte), and when the page is
+overwritten, or GC finds it alive for too long, it knows whether the hint was
+right. Hint groups that are right less than 90% of the time (`--trust-min`) are
+ignored, and SepBIT decides instead.
+
+WAF on Zipf writes, 14% OP, mean of 3 seeds (`bash scripts/fdp_trust.sh`). "FDP"
+always follows the hints and lets GC regroup the data. SepBIT uses no hints:
+2.77 with cost-benefit GC, 3.55 with greedy.
+
+| Hints | cost-benefit: FDP | cost-benefit: trust 0.9 | greedy: FDP | greedy: trust 0.9 | greedy: trust 0.99 |
+|---|---|---|---|---|---|
+| all correct | 1.51 | 1.57 | 2.31 | 2.46 | 2.46 |
+| 10% replaced at random | 2.50 | 2.62 | 4.18 | 4.01 | 3.86 |
+| 30% replaced at random | 3.30 | 2.73 | 4.12 | 4.00 | 3.67 |
+| 50% replaced at random | 3.53 | 2.82 | 4.13 | 3.90 | 3.67 |
+| correct, but only "short" or "long" | 2.40 | 2.43 | 3.82 | 3.97 | 3.97 |
+
+- **With cost-benefit GC the check is worth having.** Good hints keep almost all
+  of their gain (43% below SepBIT), and with half the hints replaced it ends up
+  2% above SepBIT instead of 27%.
+- **With greedy GC it is not.** Unless all hints are correct, plain SepBIT is
+  better. Following some groups and not others is the worst mix; a stricter
+  limit (0.99) helps but still leaves it 3–9% above SepBIT.
+- **Correct is not the same as useful.** The short/long hints are never wrong, so
+  the check always trusts them, yet with greedy GC they do worse than SepBIT.
+  The check measures accuracy, not whether following the hint lowers WAF.
+- It never quite gets back to SepBIT. About half of that gap is the cost of more
+  open blocks (11 groups instead of 6), which use up spare space.
+- With 7% OP the picture is the same, but the worst case with cost-benefit GC is
+  6% above SepBIT (5.09 vs 4.82).
+
+These runs write 15 drive capacities before measuring. The first fill follows the
+hints too, and that takes long to fade: after only 3 capacities, greedy with
+perfect hints looks like 1.81 instead of 2.46. This was tested on Zipf writes
+only, not on real traces.
 
 ### Synthetic workloads
 

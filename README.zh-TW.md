@@ -18,7 +18,7 @@ ftlsim 是我從零用 C++ 寫的小型 FTL。餵給它一串硬碟寫入紀錄�
 ## 功能
 
 - page 層級的位址對應、TRIM、三種 GC 策略（`greedy`、`cost-benefit`、`fifo`）。
-- 資料擺放方式（每筆寫入要放到哪裡）：不分冷熱、依寫入次數、[SepBIT](https://www.usenix.org/conference/fast22/presentation/wang)（已發表、在阿里雲實際上線的規則式方法）、知道未來的「oracle」（理論上限）、NVMe FDP 主機提示，以及決策樹預測器。
+- 資料擺放方式（每筆寫入要放到哪裡）：不分冷熱、依寫入次數、[SepBIT](https://www.usenix.org/conference/fast22/presentation/wang)（已發表、在阿里雲實際上線的規則式方法）、知道未來的「oracle」（理論上限）、NVMe FDP 主機提示（可以加上檢查，丟掉不準的提示），以及決策樹預測器。
 - Wear leveling（讓每個 block 的抹除次數平均）：動態與靜態兩種。
 - DRAM-less 模式：對應表只快取一部分，計算多出來的對應表讀寫。
 - GC 對寫入延遲的影響，可以選 burst 或 paced GC。
@@ -267,6 +267,28 @@ python3 scripts/kv_endurance.py qwen qwen_traceA_blksz_16.jsonl   # 來自 aliba
 python3 scripts/kv_endurance.py cc traces.jsonl                   # 來自 semianalysisai/cc-traces-weka-062126（1.8 GB）
 uv run scripts/plots.py                                           # 產生 kv_ratio.png
 ```
+
+### FDP：主機的提示如果是錯的呢？
+
+有了 NVMe FDP，主機可以告訴 SSD 哪些資料會一起失效。提示準的話幫助很大，不準反而有害。`--placement=fdp-trust` 讓 SSD 自己檢查：它記住每個 page 上一次的提示（1 byte），等這個 page 被改寫，或 GC 發現它活得太久，就知道提示準不準。準確率不到 90%（`--trust-min`）的提示分組會被忽略，改由 SepBIT 決定。
+
+Zipf 寫入、OP 14% 的 WAF，3 個 seed 平均（`bash scripts/fdp_trust.sh`）。「FDP」是一律照提示放，GC 時再重新分組。SepBIT 不用提示：cost-benefit GC 是 2.77，greedy 是 3.55。
+
+| 提示 | cost-benefit：FDP | cost-benefit：信任 0.9 | greedy：FDP | greedy：信任 0.9 | greedy：信任 0.99 |
+|---|---|---|---|---|---|
+| 全部正確 | 1.51 | 1.57 | 2.31 | 2.46 | 2.46 |
+| 10% 換成隨機 | 2.50 | 2.62 | 4.18 | 4.01 | 3.86 |
+| 30% 換成隨機 | 3.30 | 2.73 | 4.12 | 4.00 | 3.67 |
+| 50% 換成隨機 | 3.53 | 2.82 | 4.13 | 3.90 | 3.67 |
+| 正確，但只分「短命」和「長命」 | 2.40 | 2.43 | 3.82 | 3.97 | 3.97 |
+
+- **搭配 cost-benefit GC，這個檢查值得做。** 提示準的時候，好處幾乎都保留（比 SepBIT 低 43%）；一半提示被換掉時，只比 SepBIT 高 2%，不檢查的話會高 27%。
+- **搭配 greedy GC 就不值得。** 除非提示全對，不然直接用 SepBIT 比較好。只信一部分分組是最糟的組合；把標準拉高到 0.99 會好一點，但還是比 SepBIT 高 3–9%。
+- **正確不等於有用。** 只分長短的提示從來不會錯，所以檢查永遠相信它，但在 greedy GC 下反而比 SepBIT 差。這個檢查量的是準不準，不是照著做能不能降低 WAF。
+- 它沒辦法完全退回到 SepBIT 的水準。差距大約一半來自多開的 block（11 組，SepBIT 是 6 組），它們會吃掉備用空間。
+- OP 7% 時結論一樣，但 cost-benefit GC 最差的情況會比 SepBIT 高 6%（5.09 對 4.82）。
+
+這些實驗都先寫 15 倍容量才開始量。因為第一次寫滿整顆碟時也會照著提示放，影響要很久才會消失：只先寫 3 倍的話，greedy 加上全對的提示看起來是 1.81，不是 2.46。這裡只測了 Zipf 寫入，沒有測真實 trace。
 
 ### 合成 workload
 

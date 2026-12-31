@@ -167,12 +167,62 @@ class FdpPlacement : public Placement {
   std::mt19937_64 rng_;
 };
 
+// FDP hints with a device-side trust check. The hints are the same as
+// FdpPlacement's (same seed, same hints). The device keeps each LPN's last
+// hint (1 byte) and scores every hint group as evidence comes in:
+//   overwrite: the old version's real lifetime class equals its hint -> hit
+//   GC copy:   the page is already older than its hint allows        -> miss
+// Scores decay (halved every kTrustWindow events per group). A group whose hit
+// rate is at least trust_min is followed (streams 0..4); otherwise its writes
+// fall back to SepBIT's host rule (streams 5, 6). GC always uses SepBIT's rule
+// (streams 7..10); ell comes from victims of the short-lived streams (hint 0
+// and SepBIT's class 0). TRIMs are not seen, so they give no evidence.
+class FdpTrustPlacement : public Placement {
+ public:
+  FdpTrustPlacement(std::shared_ptr<const DeathTimes> death, uint64_t capacity,
+                    double noise, const std::string& mode, double trust_min, uint64_t seed);
+  std::string name() const override { return "fdp-trust"; }
+  int num_streams() const override { return kLifetimeClasses + 2 + 4; }
+  void init(uint64_t logical_pages) override;
+  int host_stream(const HostWrite& w) override;
+  int gc_stream(Lpn lpn, Time now, Time data_time, int victim_stream) override;
+  void on_victim(int victim_stream, Time open_time, Time now) override;
+
+  // Host writes (whole run) that followed the hint / fell back to SepBIT.
+  uint64_t followed() const { return followed_; }
+  uint64_t fell_back() const { return fell_back_; }
+  // Current decayed hit rate of a hint group, -1 if it has no evidence yet.
+  double hit_rate(int group) const;
+  uint64_t evidence(int group) const { return events_[group]; }
+
+  static constexpr double kTrustWindow = 4096;  // events before halving
+  static constexpr double kMinEvidence = 256;   // trusted until this much
+
+ private:
+  static constexpr uint8_t kNoHint = 255;
+  int expected(int lifetime_cls) const;  // the hint a correct host would give
+  void score(int group, bool hit);
+  bool trusted(int group) const;
+
+  FdpPlacement fdp_;     // hint source
+  SepBitPlacement sep_;  // fallback host rule, GC rule and ell
+  uint64_t capacity_;
+  bool coarse_;
+  double trust_min_;
+  std::vector<uint8_t> hint_;  // last hint per LPN, kNoHint once judged
+  double hits_[kLifetimeClasses] = {};
+  double total_[kLifetimeClasses] = {};
+  uint64_t events_[kLifetimeClasses] = {};
+  uint64_t followed_ = 0, fell_back_ = 0;
+};
+
 struct PlacementOptions {
   std::shared_ptr<const DeathTimes> death;  // required by oracle / fdp
   uint64_t logical_pages = 0;
   double hint_noise = 0.0;
   std::string hint_mode = "random";  // random | coarse
   bool fdp_persistent = true;
+  double trust_min = 0.9;  // fdp-trust: follow a hint group at this hit rate
   std::string model_path;  // required by ml
   std::string ml_gc = "age";  // ml: age | sepbit
   // sepbit-split and ml --ml-gc=ell: host split points in multiples of ell.
