@@ -65,7 +65,8 @@ Recording record_synthetic(Workload& wl, uint64_t logical_pages, bool fill,
 }
 
 Recording record_trace(const std::string& path, uint64_t logical_pages, uint32_t page_size,
-                       bool fill, int loops, int warmup_loops) {
+                       bool fill, int loops, int warmup_loops,
+                       uint64_t warmup_writes) {
   Recording rec;
   if (fill) {
     for (Lpn l = 0; l < logical_pages; ++l) rec.add({Op::kWrite, l, 1}, logical_pages);
@@ -75,16 +76,27 @@ Recording record_trace(const std::string& path, uint64_t logical_pages, uint32_t
   // keeps increasing and the hour of day lines up across loops.
   constexpr uint32_t kDay = 86400;
   uint32_t offset = 0;
+  uint64_t warm_until = warmup_writes ? rec.writes + warmup_writes : 0;
   for (int loop = 0; loop < loops; ++loop) {
-    if (loop == warmup_loops) rec.measure_from = rec.ops.size();
+    if (loop == warmup_loops) {
+      rec.measure_from = rec.ops.size();
+      if (warmup_writes) warm_until = rec.writes + warmup_writes;
+    }
     TraceWorkload tw(path, logical_pages, page_size);
     tw.set_time_offset(offset);
     IoRequest req;
-    while (tw.next(req)) rec.add(req, logical_pages);
+    while (tw.next(req)) {
+      rec.add(req, logical_pages);
+      if (loop >= warmup_loops && warm_until && rec.writes >= warm_until) {
+        rec.measure_from = rec.ops.size();
+        warm_until = 0;
+      }
+    }
     rec.trace_wrapped = tw.wrapped();
     offset = (tw.last_time_s() / kDay + 1) * kDay;
   }
   if (warmup_loops >= loops) rec.measure_from = rec.ops.size();
+  if (warm_until) throw std::invalid_argument("trace is shorter than its warmup");
   return rec;
 }
 

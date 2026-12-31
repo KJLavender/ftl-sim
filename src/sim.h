@@ -45,9 +45,11 @@ struct Recording {
 // fill (optional sequential pass) -> warmup_writes -> measure_writes host pages.
 Recording record_synthetic(Workload& wl, uint64_t logical_pages, bool fill,
                            uint64_t warmup_writes, uint64_t measure_writes);
-// fill -> trace replayed `loops` times; the first `warmup_loops` are not measured.
+// fill -> trace replayed `loops` times; the first `warmup_loops` are not measured,
+// nor are the `warmup_writes` page writes after them.
 Recording record_trace(const std::string& path, uint64_t logical_pages, uint32_t page_size,
-                       bool fill, int loops, int warmup_loops);
+                       bool fill, int loops, int warmup_loops,
+                       uint64_t warmup_writes = 0);
 
 // death[t] for every host write time t (1-based, matching Ftl::now()).
 DeathTimes death_times(const Recording& rec, uint64_t logical_pages);

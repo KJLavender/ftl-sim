@@ -513,6 +513,49 @@ void test_latency() {
   CHECK(p99[1] < p99[0]);
 }
 
+// JESD219: address skew, sizes, and bounds.
+void test_jesd219() {
+  const uint64_t n = 10000;
+  Jesd219Workload wl(n, 3);
+  IoRequest req;
+  uint64_t zone[3] = {}, one_page = 0, pages = 0, out = 0;
+  const int kReqs = 200000;
+  for (int i = 0; i < kReqs; ++i) {
+    wl.next(req);
+    ++zone[req.lpn < n / 20 ? 0 : req.lpn < n / 5 ? 1 : 2];
+    one_page += req.pages == 1;
+    pages += req.pages;
+    out += req.lpn + req.pages > n;
+  }
+  std::printf("    zones %.3f / %.3f / %.3f, 1-page %.3f, mean pages %.3f\n",
+              zone[0] / double(kReqs), zone[1] / double(kReqs), zone[2] / double(kReqs),
+              one_page / double(kReqs), pages / double(kReqs));
+  CHECK(std::fabs(zone[0] / double(kReqs) - 0.5) < 0.01);
+  CHECK(std::fabs(zone[1] / double(kReqs) - 0.3) < 0.01);
+  CHECK(std::fabs(one_page / double(kReqs) - 0.77) < 0.01);
+  CHECK(std::fabs(pages / double(kReqs) - 1.97) < 0.03);
+  CHECK(out == 0);
+}
+
+// --trace-warmup: only writes after the warmup are measured.
+void test_trace_warmup() {
+  const std::string path = "build/test_warmup.csv";
+  std::FILE* f = std::fopen(path.c_str(), "w");
+  for (int i = 0; i < 10; ++i) std::fprintf(f, "%d,W,%d,40960\n", i, i * 40960);
+  std::fclose(f);
+  auto measured = [](const Recording& r) { return r.ops.size() - r.measure_from; };
+  CHECK(measured(record_trace(path, 100, 4096, true, 1, 0)) == 100);
+  CHECK(measured(record_trace(path, 100, 4096, true, 1, 0, 30)) == 70);
+  CHECK(measured(record_trace(path, 100, 4096, true, 2, 1, 30)) == 70);
+  bool threw = false;
+  try {
+    record_trace(path, 100, 4096, true, 1, 0, 101);
+  } catch (const std::invalid_argument&) {
+    threw = true;
+  }
+  CHECK(threw);
+}
+
 }  // namespace
 
 int main() {
@@ -533,6 +576,8 @@ int main() {
       {"DRAM-less map cache", test_map_cache},
       {"power-loss L2P rebuild", test_power_loss_rebuild},
       {"write latency model", test_latency},
+      {"JESD219 workload", test_jesd219},
+      {"trace warmup", test_trace_warmup},
   };
   for (auto& t : tests) {
     int before = g_failed;

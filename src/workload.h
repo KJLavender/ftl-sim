@@ -76,6 +76,22 @@ class ZipfWorkload : public Workload {
   std::vector<Lpn> rank_to_lpn_;
 };
 
+// JESD219 enterprise endurance workload, the usual basis of an SSD's rated TBW.
+// Sizes and address skew follow fio's examples/jesd219.fio: 50% of the writes
+// go to the first 5% of the address space, 30% to the next 15%, 20% to the
+// rest. Writes are 4 KiB aligned; sizes below 4 KiB cost a whole page. Reads
+// are left out because they do not change write amplification.
+class Jesd219Workload : public Workload {
+ public:
+  Jesd219Workload(uint64_t logical_pages, uint64_t seed);
+  bool next(IoRequest& req) override;
+
+ private:
+  std::mt19937_64 rng_;
+  uint64_t n_;
+  uint64_t zone_end_[3];
+};
+
 // Unified trace format (see tools/convert_trace.py): CSV lines
 //   timestamp_us,op,offset_bytes,size_bytes
 // op is R, W or T. Addresses beyond the device wrap around (counted).

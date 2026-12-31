@@ -8,6 +8,8 @@ scripts/dev/
 
 # planning notes stay local
 PLAN.md
+PLANS.md
+plans/
 *-plan.md
 plan.md
 *_plan.md

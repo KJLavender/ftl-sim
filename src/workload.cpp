@@ -72,6 +72,28 @@ bool ZipfWorkload::next(IoRequest& req) {
   return true;
 }
 
+Jesd219Workload::Jesd219Workload(uint64_t logical_pages, uint64_t seed)
+    : rng_(seed), n_(logical_pages) {
+  if (n_ < 320) throw std::invalid_argument("jesd219 needs at least 320 logical pages");
+  zone_end_[0] = n_ / 20;  // 5%
+  zone_end_[1] = n_ / 5;   // 20%
+  zone_end_[2] = n_;
+}
+
+bool Jesd219Workload::next(IoRequest& req) {
+  std::uniform_int_distribution<int> percent(0, 99);
+  const int z = percent(rng_);
+  const int zone = z < 50 ? 0 : z < 80 ? 1 : 2;
+  const uint64_t begin = zone == 0 ? 0 : zone_end_[zone - 1];
+  // 512 B .. 4 KiB: 77%, 8 KiB: 10%, 16 KiB: 7%, 32 KiB: 3%, 64 KiB: 3%
+  const int s = percent(rng_);
+  req.op = Op::kWrite;
+  req.pages = s < 77 ? 1 : s < 87 ? 2 : s < 94 ? 4 : s < 97 ? 8 : 16;
+  const uint64_t last = std::max(begin, zone_end_[zone] - std::min<uint64_t>(zone_end_[zone], req.pages));
+  req.lpn = static_cast<Lpn>(std::uniform_int_distribution<uint64_t>(begin, last)(rng_));
+  return true;
+}
+
 TraceWorkload::TraceWorkload(const std::string& path, uint64_t logical_pages,
                              uint32_t page_size)
     : in_(path), n_(logical_pages), page_size_(page_size) {
@@ -138,6 +160,7 @@ std::unique_ptr<Workload> make_synthetic(const std::string& name, uint64_t logic
                                          double hot_frac, double hot_access,
                                          uint32_t req_pages) {
   if (name == "seq") return std::make_unique<SequentialWorkload>(logical_pages, req_pages);
+  if (name == "jesd219") return std::make_unique<Jesd219Workload>(logical_pages, seed);
   if (name == "uniform") return std::make_unique<UniformWorkload>(logical_pages, seed);
   if (name == "hotcold") {
     return std::make_unique<HotColdWorkload>(logical_pages, hot_frac, hot_access, seed);
