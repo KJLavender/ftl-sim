@@ -57,10 +57,11 @@ ftl
                         F x the no-GC peak rate (dies / t-prog); 0 = off
   --dies=N --t-read=US --t-prog=US --t-erase=US   (default 8 / 50 / 600 / 3000)
 workload
-  --workload=NAME       seq | uniform | hotcold | zipf (default uniform)
+  --workload=NAME       seq | uniform | hotcold | zipf | jesd219 (default uniform)
   --trace=PATH          unified CSV trace instead of a synthetic workload
   --trace-loops=N       replay the trace N times (default 1)
   --trace-warmup-loops=N  first N loops are not measured (default 0)
+  --trace-warmup=F      then skip F x capacity more page writes (default 0)
   --size-to-trace       set --blocks so user capacity covers the trace's address span
   --zipf-theta=F        (default 0.99)
   --hot-frac=F --hot-access=F   hotcold split (default 0.2 / 0.8)
@@ -235,6 +236,8 @@ int main(int argc, char** argv) {
     const double writes = a.num("writes", 4);
     const int trace_loops = static_cast<int>(a.num("trace-loops", 1));
     const int trace_warmup = static_cast<int>(a.num("trace-warmup-loops", 0));
+    const double trace_warmup_cap = a.num("trace-warmup", 0);
+    if (trace_warmup_cap < 0) throw std::invalid_argument("--trace-warmup must be >= 0");
     const double hint_noise = a.num("hint-noise", 0.0);
     const std::string hint_mode = a.str("hint-mode", "random");
     const std::string fdp_gc = a.str("fdp-gc", "persistent");
@@ -272,7 +275,8 @@ int main(int argc, char** argv) {
     std::string label = workload;
     if (!trace.empty()) {
       label = trace;
-      rec = record_trace(trace, n, cfg.geo.page_size, fill, trace_loops, trace_warmup);
+      rec = record_trace(trace, n, cfg.geo.page_size, fill, trace_loops, trace_warmup,
+                         static_cast<uint64_t>(trace_warmup_cap * static_cast<double>(n)));
     } else {
       auto wl = make_synthetic(workload, n, seed, theta, hot_frac, hot_access, req_pages);
       rec = record_synthetic(*wl, n, fill, static_cast<uint64_t>(warmup * n),

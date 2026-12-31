@@ -25,6 +25,7 @@ $(BUILD):
 
 test: $(BUILD)/test_ftl
 	./$(BUILD)/test_ftl
+	python3 tests/test_kv_trace.py
 
 clean:
 	rm -rf $(BUILD)

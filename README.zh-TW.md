@@ -23,7 +23,8 @@ ftlsim 是我從零用 C++ 寫的小型 FTL。餵給它一串硬碟寫入紀錄�
 - DRAM-less 模式：對應表只快取一部分，計算多出來的對應表讀寫。
 - GC 對寫入延遲的影響，可以選 burst 或 paced GC。
 - 斷電復原：用 checkpoint 加上每個 page 的備用區（OOB）重建對應表，再跟真正的表比對。
-- 合成 workload（循序、均勻隨機、80/20、Zipf）和真實的 block trace（MSR Cambridge、Alibaba、Tencent）。
+- 合成 workload（循序、均勻隨機、80/20、Zipf，以及 SSD 耐用度的標準測試 JESD219）和真實的 block trace（MSR Cambridge、Alibaba、Tencent）。
+- 用公開的請求紀錄產生 LLM KV cache 對 SSD 的寫入。
 - 影子對照表：每次讀取都檢查讀到的是不是最新的資料，避免程式有 bug 但數字看起來合理。
 
 ## 編譯與執行
@@ -207,6 +208,49 @@ WAF 只說了 SSD 多寫了多少，沒說 host 的一筆寫入要等多久。`-
 
 簡化的地方：所有 die 合成一個 FIFO 佇列；寫入速率固定，沒有用 trace 的時間；沒有讀取；沒有寫入快取；program 和 erase 不能暫停（suspend/resume）。
 
+### LLM 推論會不會把 SSD 寫壞？
+
+聊天機器人回答時，會替讀過的每個 token 留下中間結果，叫做 KV cache。存起來，下一輪對話就不用重算；但它非常大，所以伺服器會把它放到 SSD。[Gandalf 論文](https://arxiv.org/abs/2610.30791)（2026 年 10 月）估計，這樣幾天到幾個月就會把一顆 SSD 的壽命用完。它的模擬器把 WAF 當成 1，並說壽命因此可能估得太長。我用真的 FTL 檢查，結果相反，是估得太短。
+
+原因在「保固寫入量」的意思。標示每天可寫 1 次整碟（1 DWPD）的 SSD，是用小筆隨機寫入測的，裡面已經含了很多寫入放大。Micron 7450 的規格書把同一顆碟的兩種情況都列出來：
+
+| SSD | 4K 隨機寫入（保固值） | 128K 循序寫入 | 比值 |
+|---|---|---|---|
+| PRO 960 GB，1 DWPD | 1,700 TB | 6,400 TB | 3.76 |
+| MAX 800 GB，3 DWPD | 4,300 TB | 7,800 TB | 1.81 |
+
+所以問題變成：KV cache 的寫入落在這兩欄之間的哪裡？`tools/kv_trace.py` 把請求紀錄重播到 100 GB DRAM + 1 TB SSD 的快取（LRU 淘汰），再由 ftlsim 量出寫到 SSD 的 WAF。模擬的備用空間調到讓 4K 隨機寫入的 WAF 跟規格書的比值一樣（1 DWPD 是 17%，3 DWPD 是 46%）。用了兩份公開 trace：Qwen 聊天（2 小時）和 Claude Code 的工作階段。「混合」模型是一般 attention 混搭 linear attention，每個請求會多一塊很大的 state（150 或 450 MB）。
+
+1 DWPD 的碟，greedy GC：
+
+| Trace | 模型 | 每天寫幾次整碟 | WAF | 天數，WAF 當成 1 | 天數，模擬結果 |
+|---|---|---|---|---|---|
+| Qwen 聊天 | 一般模型（dense） | 41 | 1.37 | 43 | 118 |
+| Qwen 聊天 | Qwen3.5-27B（混合） | 125 | 1.46 | 14 | 37 |
+| Qwen 聊天 | Kimi-K3（混合） | 253 | 1.35 | 7 | 20 |
+| Claude Code | 一般模型（dense） | 37 | 1.31 | 47 | 137 |
+| Claude Code | Qwen3.5-27B（混合） | 56 | 1.28 | 32 | 94 |
+| Claude Code | Kimi-K3（混合） | 60 | 1.05 | 29 | 105 |
+
+- **直接拿保固值來算太悲觀**：1 DWPD 的碟差 2.4–3.7 倍，3 DWPD 的碟差 1.7–1.8 倍。144 次 LRU 實驗全部如此，包括不同模型、碟的大小（1–4 TB）、superblock 大小（1–6 GB）、GC 策略和有沒有 TRIM。就算備用空間只有 7%，WAF 到 1.4–2.4，還是差 1.6–2.7 倍。
+- **論文的主要結論還是成立。** 寫入量實在太大，沒有任何一種設定接近 5 年。最長的是 3.4 年（4 TB、3 DWPD），1 TB 的碟大多只能撐幾週到幾個月。
+- **寫得少不代表 WAF 低。** 把 linear state 留在 DRAM、只把 KV 寫到 SSD（論文的基本想法，不是它完整的策略），Kimi-K3 在 Claude Code 上的寫入量少了 4.6 倍，但 WAF 從 1.05 升到 1.54，所以壽命是 3.1 倍，不是 4.6 倍。因為大塊的 state 本來就是整大片覆寫，對 GC 很友善。未命中率從 4% 升到 8%；在 Qwen 聊天上更從 58% 升到 95%，因為 100 GB 放不下夠多的 state。
+- **留 10% 空間不用有效，但一定要搭配 TRIM。** WAF 降到 1.01–1.13，壽命多 3–29%，未命中率最多只增加 1.3 個百分點。沒有 TRIM 的話，SSD 不知道那些空間是空的，WAF 幾乎不變。
+- **環狀寫入不是白賺的。** WAF 會剛好是 1，但會把還在用的資料也丟掉。在 Qwen 聊天上，壽命多 34–43%，未命中率多 2–7 個百分點；在 Claude Code 上，要多寫 11–30%，剛好把好處抵消，未命中率還大約加倍。
+
+這些數字可以信到什麼程度：
+
+- 我的轉換工具在 Qwen trace 上算出每天寫 125 和 253 次整碟，論文是 130 和 274。Claude Code 的 LRU 未命中率，我是 4.2%，論文是 4.7%。其他數字差得比較多：論文的 LRU 在 Qwen 聊天上寫入量是我的兩倍，因為我的快取不會重寫 SSD 上還有的資料。
+- 壽命只根據一家廠商的規格書，而且規格書說那些是理論最大值。另外也假設循序寫入的 WAF 是 1。
+- 壽命用平均磨損來算。跑比較久時，磨損最多的 block 是平均的 1.2–1.4 倍；開靜態 wear leveling 會讓 WAF 多 3–6%。
+- 把 trace 重播四次，WAF 會高 3–8%。Claude Code 的 trace 沒有每個工作階段的開始時間，我是隨機排的；換別的隨機時間，WAF 最多差 9%。
+- 沒有模擬檔案系統，而且整顆碟只給快取用。真實伺服器如果混進其他小筆寫入，WAF 會更高。
+
+```bash
+python3 scripts/kv_endurance.py qwen qwen_traceA_blksz_16.jsonl   # 來自 alibaba-edu/qwen-bailian-usagetraces-anon
+python3 scripts/kv_endurance.py cc traces.jsonl                   # 來自 semianalysisai/cc-traces-weka-062126（1.8 GB）
+```
+
 ### 合成 workload
 
 - Zipf 寫入、OP 14%：SepBIT 把 WAF 從 4.62 降到 3.55。均勻隨機寫入下怎麼分都沒用，多開的寫入點只會吃掉備用空間。
@@ -229,6 +273,6 @@ WAF 只說了 SSD 多寫了多少，沒說 host 的一筆寫入要等多久。`-
 ```
 src/        模擬器（nand、ftl、gc_policy、placement、predictor、map_cache、latency、workload、sim、main）
 tests/      正確性測試
-tools/      trace 轉換工具
-scripts/    實驗矩陣、ML 訓練與流程
+tools/      trace 轉換工具、KV cache 模型
+scripts/    實驗矩陣、KV cache 壽命、ML 訓練與流程
 ```

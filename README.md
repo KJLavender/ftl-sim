@@ -32,7 +32,8 @@ A longer write-up of the results (in Traditional Chinese): [docs/article.zh-TW.m
 - Host write latency under GC, with burst or paced GC.
 - Power-loss recovery: rebuilds the mapping table from checkpoints plus the
   per-page spare area (OOB), and checks the result against the real table.
-- Synthetic workloads (sequential, uniform random, 80/20, Zipf) and real block traces (MSR Cambridge, Alibaba, Tencent).
+- Synthetic workloads (sequential, uniform random, 80/20, Zipf, and JESD219, the standard SSD endurance test) and real block traces (MSR Cambridge, Alibaba, Tencent).
+- SSD writes of an LLM KV cache, generated from public request traces.
 - A shadow copy that checks every read returns the latest data, so a bug can't hide behind plausible numbers.
 
 ## Build and run
@@ -330,6 +331,86 @@ Simplifications: one FIFO queue with the dies lumped together, fixed arrival
 rate instead of the trace's timing, no read traffic, no write cache, no
 suspend/resume of program and erase.
 
+### Does LLM serving wear out an SSD?
+
+When a chatbot answers, it keeps intermediate results for every token it has
+read, called the KV cache. Saving them lets the next turn skip that work, but
+they are huge, so servers spill them to SSDs. The
+[Gandalf paper](https://arxiv.org/abs/2610.30791) (October 2026) estimates that
+this can use up a drive in days to months. Its simulator takes WAF as 1 and
+says the lifetimes may therefore be too long. I checked that with a real FTL,
+and they come out too short instead.
+
+The reason is what "rated endurance" means. A drive rated for 1 drive write per
+day (DWPD) is rated for small random writes, which already include a lot of
+write amplification. The Micron 7450 spec lists both cases for the same drive:
+
+| Drive | 4K random writes (the rating) | 128K sequential writes | ratio |
+|---|---|---|---|
+| PRO 960 GB, 1 DWPD | 1,700 TB | 6,400 TB | 3.76 |
+| MAX 800 GB, 3 DWPD | 4,300 TB | 7,800 TB | 1.81 |
+
+So the question is where KV cache writes fall between those two columns.
+`tools/kv_trace.py` replays a request trace through a 100 GB DRAM + 1 TB SSD
+cache with LRU eviction, and ftlsim measures the WAF of what reaches the SSD.
+I set the simulated spare space so that 4K random writes give the same ratio as
+the spec (17% for 1 DWPD, 46% for 3 DWPD). Two public traces: Qwen chat (2
+hours) and Claude Code sessions. "Hybrid" models mix normal attention with
+linear attention, which adds one large state (150 or 450 MB) per request.
+
+1 DWPD drive, greedy GC:
+
+| Trace | Model | drive writes per day | WAF | days, WAF taken as 1 | days, simulated |
+|---|---|---|---|---|---|
+| Qwen chat | dense | 41 | 1.37 | 43 | 118 |
+| Qwen chat | Qwen3.5-27B (hybrid) | 125 | 1.46 | 14 | 37 |
+| Qwen chat | Kimi-K3 (hybrid) | 253 | 1.35 | 7 | 20 |
+| Claude Code | dense | 37 | 1.31 | 47 | 137 |
+| Claude Code | Qwen3.5-27B (hybrid) | 56 | 1.28 | 32 | 94 |
+| Claude Code | Kimi-K3 (hybrid) | 60 | 1.05 | 29 | 105 |
+
+- **Counting from the rating is too pessimistic**, by 2.4–3.7× on the 1 DWPD
+  drive and 1.7–1.8× on the 3 DWPD drive. That held in all 144 LRU runs, across
+  models, drive sizes (1–4 TB), superblock sizes (1–6 GB), GC policies and TRIM
+  settings. With only 7% spare space, WAF reaches 1.4–2.4 and the gap is still
+  1.6–2.7×.
+- **The paper's main point stands.** The amount written is so large that no
+  setup came close to five years. The longest was 3.4 years (4 TB, 3 DWPD), and
+  most 1 TB cases last weeks to months.
+- **Fewer writes don't mean lower WAF.** Keeping linear states in DRAM and only
+  KV on the SSD (the basic idea in the paper, not its full policy) cuts Kimi-K3
+  writes on Claude Code by 4.6×, but WAF rises from 1.05 to 1.54, so the drive
+  lasts 3.1× longer, not 4.6×. The large states were being overwritten in
+  big pieces, which is easy on GC. Misses go from 4% to 8%, and on Qwen chat
+  from 58% to 95%, because 100 GB can't hold enough states.
+- **Leaving 10% of the drive empty works, but only with TRIM.** WAF drops to
+  1.01–1.13 and the drive lasts 3–29% longer, for at most 1.3 points more misses.
+  Without TRIM the drive doesn't know the space is free, and WAF barely moves.
+- **Writing in a ring is not a free win.** It gives a WAF of exactly 1, but it
+  throws out data that is still in use. On Qwen chat the drive lasts 34–43%
+  longer for 2–7 points more misses. On Claude Code it has to write 11–30% more,
+  which cancels the gain, and misses about double.
+
+How far to trust this:
+
+- The converter gives 125 and 253 drive writes per day on the Qwen trace; the
+  paper needs 130 and 274. On Claude Code, LRU misses 4.2% here and 4.7% in the
+  paper. Other numbers differ more: the paper's LRU writes twice as much on Qwen
+  chat, because my cache doesn't rewrite data that is still on the SSD.
+- The lifetime model trusts one vendor's spec, and that spec calls its values a
+  theoretical maximum. It also takes sequential writes as WAF 1.
+- Lifetime uses average wear. In longer runs the most-worn block had 1.2–1.4×
+  the average erases; static wear leveling costs 3–6% more WAF.
+- Repeating the trace four times raised WAF by 3–8%. Other random start times
+  for the Claude Code sessions (the trace doesn't have them) moved it by up to 9%.
+- There is no file system, and only the cache uses the drive. A real server
+  mixing in other small writes would have a higher WAF.
+
+```bash
+python3 scripts/kv_endurance.py qwen qwen_traceA_blksz_16.jsonl   # from alibaba-edu/qwen-bailian-usagetraces-anon
+python3 scripts/kv_endurance.py cc traces.jsonl                   # from semianalysisai/cc-traces-weka-062126 (1.8 GB)
+```
+
 ### Synthetic workloads
 
 - Zipf writes, 14% OP: SepBIT cuts WAF from 4.62 to 3.55. On uniform random writes no separation helps; extra open blocks just eat spare space.
@@ -352,6 +433,6 @@ suspend/resume of program and erase.
 ```
 src/        simulator (nand, ftl, gc_policy, placement, predictor, map_cache, latency, workload, sim, main)
 tests/      correctness tests
-tools/      trace converters
-scripts/    experiment grids, ML training and pipelines
+tools/      trace converters, KV cache model
+scripts/    experiment grids, KV cache endurance, ML training and pipelines
 ```
