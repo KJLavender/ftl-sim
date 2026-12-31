@@ -211,9 +211,42 @@ def fig_ml():
     save(fig, "ml.png")
 
 
+def fig_kv_ratio():
+    """KV cache writes: how far a rating underestimates lifetime, by drive."""
+    models = [("dense", BLUE, "dense model"), ("qwen3.5-27b", ORANGE, "Qwen3.5-27B (hybrid)"),
+              ("kimi-k3", AQUA, "Kimi-K3 (hybrid)")]
+    panels = []
+    for name, title in (("qwen", "Qwen chat"), ("cc", "Claude Code")):
+        r = [x for x in rows(os.path.join("kv", name + ".csv")) if x["group"] == "ratio"]
+        if not r:
+            return
+        panels.append((title, r))
+    fig, axes = plt.subplots(1, 2, figsize=(10, 4.2), sharex=True, sharey=True)
+    for ax, (title, r) in zip(axes, panels):
+        ax.plot([1, 7], [1, 7], color=MUTED, linestyle="--", linewidth=1.5, label="limit (WAF = 1)")
+        for model, color, label in models:
+            pts = sorted((float(x["drive"].split("-")[1]), float(x["ratio"]))
+                         for x in r if x["model"] == model)
+            ax.plot(*zip(*pts), color=color, marker="o", label=label)
+        for ratio, label in ((1.81, "Micron 7450\nMAX"), (3.76, "Micron 7450\nPRO")):
+            ax.axvline(ratio, color=AXIS, linewidth=1, zorder=0)
+            ax.annotate(label, (ratio, 1.05), xytext=(4, 0), textcoords="offset points",
+                        fontsize=8, color=INK2, va="bottom")
+        ax.set_title(title, fontsize=10)
+        ax.set(xlabel="sequential / random endurance in the drive's spec", xlim=(1, 7.2), ylim=(1, 7.2))
+    axes[0].set_ylabel("simulated lifetime / lifetime from the rating")
+    fig.legend(*axes[0].get_legend_handles_labels(), loc="lower center", ncols=4,
+               bbox_to_anchor=(0.5, -0.06))
+    fig.suptitle("KV cache writes: the bigger the gap in the spec, the more the rating underestimates",
+                 x=0.01, ha="left", fontsize=12, fontweight="bold", color=INK)
+    fig.tight_layout()
+    save(fig, "kv_ratio.png")
+
+
 if __name__ == "__main__":
     fig_validation()
     fig_op_msr()
     fig_msr_placement()
     fig_erase()
     fig_ml()
+    fig_kv_ratio()

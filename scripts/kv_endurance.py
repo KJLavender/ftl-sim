@@ -19,6 +19,10 @@ Each drive's spare space (op) is set so that ftlsim gives that same WAF for
 
   life_waf1    4K random rating / host writes, i.e. WAF taken as 1
   life         sequential rating / (host writes x simulated WAF)
+
+The "ratio" group drops the Micron numbers: it sweeps the sequential / random
+ratio itself, so any drive whose spec lists both can be looked up. Its days are
+for a drive rated at 1 drive write per day for 5 years.
 Output: results/kv/<name>.csv; converted traces are kept in results/kv/traces.
 """
 import argparse
@@ -41,7 +45,8 @@ DRIVES = {
     "1dwpd-7%": (0.07, 1700 / 0.96, 6400 / 0.96),
 }
 WARMUP, MEASURE = 2, 8  # drive writes; a trace is repeated until it has 6
-GROUPS = ("main", "ru", "space", "gc", "size")
+GROUPS = ("main", "ru", "space", "gc", "size", "ratio")
+RATIOS = (1.5, 2, 2.5, 3, 3.5, 4, 5, 6, 7)
 
 
 def cases(group):
@@ -68,6 +73,8 @@ def cases(group):
             add(gc="cost-benefit")
             add(placement="sepbit")
             add(gc="cost-benefit", placement="sepbit")
+        elif group == "ratio":
+            add(drives=[f"ratio-{r}" for r in RATIOS])
         elif group == "size":
             for gb in (2000, 4000):
                 add(dict(ssd_gb=gb))
@@ -106,10 +113,21 @@ def sim(*args):
 
 def rating_waf(job):
     """WAF of the workloads behind endurance ratings, 1 TB drive, 3 GB superblocks."""
-    workload, drive = job
-    op = DRIVES[drive][0]
+    workload, op = job
     return sim(f"--workload={workload}", "--ppb=512", f"--blocks={round(1000 * (1 + op) / 3) + 1}",
                f"--op={op}", "--warmup=3", "--writes=3")["waf"]
+
+
+def ratio_drive(ratio):
+    """Drive whose 4K random WAF is `ratio`: bisects the spare space."""
+    lo, hi = 0.06, 1.2
+    for _ in range(9):
+        mid = (lo * hi) ** 0.5
+        if rating_waf(("uniform", mid)) > ratio:
+            lo = mid
+        else:
+            hi = mid
+    return round((lo * hi) ** 0.5, 4), 5 * 365, 5 * 365 * ratio
 
 
 def kv_run(path, info, d):
@@ -143,18 +161,22 @@ def main():
     with ThreadPoolExecutor(a.jobs) as pool:
         uniq = {trace_name(a.format, c): c for _, c, _ in todo}
         traces = dict(zip(uniq, pool.map(lambda c: convert(compact, a.format, c), uniq.values())))
+        if "ratio" in groups:
+            for r, drive in zip(RATIOS, pool.map(ratio_drive, RATIOS)):
+                DRIVES[f"ratio-{r}"] = drive
         if "main" in groups:
-            jobs = [(w, d) for w in ("uniform", "jesd219") for d in DRIVES]
+            jobs = [(w, d) for w in ("uniform", "jesd219") for d in DRIVES if not d.startswith("ratio")]
+            wafs = pool.map(rating_waf, [(w, DRIVES[d][0]) for w, d in jobs])
             print("WAF of the rating workloads:",
-                  ", ".join(f"{w} {d} {x:.2f}" for (w, d), x in zip(jobs, pool.map(rating_waf, jobs))))
+                  ", ".join(f"{w} {d} {x:.2f}" for (w, d), x in zip(jobs, wafs)))
 
         def row(job):
             g, c, d = job
             path, info = traces[trace_name(a.format, c)]
             r = kv_run(path, info, d)
-            _, rated, flash = DRIVES[d["drive"]]
+            op, rated, flash = DRIVES[d["drive"]]
             per_day = info["drive_writes_per_day"]
-            return dict(group=g, **c, **d, miss=info["miss_ratio"], loops=info["loops"],
+            return dict(group=g, **c, **d, op=op, miss=info["miss_ratio"], loops=info["loops"],
                         kv_tb=info["kv_tb"], state_tb=info["state_tb"], dwpd=per_day,
                         waf=round(r["waf"], 3), erase_max=r["erase_max"], erase_mean=r["erase_mean"],
                         life_waf1_days=round(rated / per_day, 1),

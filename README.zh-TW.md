@@ -238,11 +238,26 @@ WAF 只說了 SSD 多寫了多少，沒說 host 的一筆寫入要等多久。`-
 - **留 10% 空間不用有效，但一定要搭配 TRIM。** WAF 降到 1.01–1.13，壽命多 3–29%，未命中率最多只增加 1.3 個百分點。沒有 TRIM 的話，SSD 不知道那些空間是空的，WAF 幾乎不變。
 - **環狀寫入不是白賺的。** WAF 會剛好是 1，但會把還在用的資料也丟掉。在 Qwen 聊天上，壽命多 34–43%，未命中率多 2–7 個百分點；在 Claude Code 上，要多寫 11–30%，剛好把好處抵消，未命中率還大約加倍。
 
+**換成別的碟會怎樣？** 答案取決於一個數字：規格書上的循序耐用度除以隨機耐用度。我把這個比值從小掃到大，每次都調整備用空間，讓 4K 隨機寫入的 WAF 剛好等於它（每列 6 種情況：2 份 trace × 3 個模型）。
+
+| 規格書的循序 ÷ 隨機 | KV cache 寫入的 WAF | 用保固值算，壽命被低估 |
+|---|---|---|
+| 1.5 | 1.00–1.02 | 1.5 倍 |
+| 2 | 1.01–1.06 | 1.9–2.0 倍 |
+| 3 | 1.03–1.25 | 2.4–2.9 倍 |
+| 4 | 1.07–1.49 | 2.7–3.7 倍 |
+| 5 | 1.15–1.61 | 3.1–4.4 倍 |
+| 7 | 1.32–1.82 | 3.9–5.3 倍 |
+
+![低估倍數和規格書比值的關係](docs/figures/kv_ratio.png)
+
+規格書上兩個數字差越多，用保固值算就低估越多。要套用的話，得找同時列出這兩個數字的碟，大部分規格書只寫隨機的。除了 Micron，[Western Digital 的技術文件](https://documents.sandisk.com/content/dam/asset-library/en_us/assets/public/western-digital/collateral/tech-brief/tech-brief-matching-ssd-endurance-to-common-enterprise-applications.pdf)也寫到 Ultrastar DC SA210（SATA）循序是 0.7 DWPD，比較隨機的工作負載是 0.1，比值大約 7。數字只有一位，只能當粗略的旁證，但方向一致。
+
 這些數字可以信到什麼程度：
 
 - 我的轉換工具在 Qwen trace 上算出每天寫 125 和 253 次整碟，論文是 130 和 274。Claude Code 的 LRU 未命中率，我是 4.2%，論文是 4.7%。其他數字差得比較多：論文的 LRU 在 Qwen 聊天上寫入量是我的兩倍，因為我的快取不會重寫 SSD 上還有的資料。
 - Claude Code 的天數不要當真。同樣把 WAF 當成 1，Kimi-K3 用 LRU 時論文算出約 4 個月，我是 29 天。我假設所有工作階段都在一天內開始；如果實際步調比較慢，我的兩欄天數會一起變長。兩欄之間的倍數比較可靠。
-- 壽命只根據一家廠商的規格書，而且規格書說那些是理論最大值。另外也假設循序寫入的 WAF 是 1。
+- 天數只根據一家廠商的規格書，而且規格書說那些是理論最大值。模型也假設循序寫入的 WAF 是 1。如果廠商把隨機的保固值訂得比較保守，比值就會偏高，低估的倍數也會跟著偏高。
 - 壽命用平均磨損來算。跑比較久時，磨損最多的 block 是平均的 1.2–1.4 倍；開靜態 wear leveling 會讓 WAF 多 3–6%。
 - 把 trace 重播四次，WAF 會高 3–8%。Claude Code 的 trace 沒有每個工作階段的開始時間，我是隨機排的；換別的隨機時間，WAF 最多差 9%。
 - 沒有模擬檔案系統，而且整顆碟只給快取用。真實伺服器如果混進其他小筆寫入，WAF 會更高。
@@ -250,6 +265,7 @@ WAF 只說了 SSD 多寫了多少，沒說 host 的一筆寫入要等多久。`-
 ```bash
 python3 scripts/kv_endurance.py qwen qwen_traceA_blksz_16.jsonl   # 來自 alibaba-edu/qwen-bailian-usagetraces-anon
 python3 scripts/kv_endurance.py cc traces.jsonl                   # 來自 semianalysisai/cc-traces-weka-062126（1.8 GB）
+uv run scripts/plots.py                                           # 產生 kv_ratio.png
 ```
 
 ### 合成 workload

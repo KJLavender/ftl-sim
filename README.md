@@ -392,6 +392,29 @@ linear attention, which adds one large state (150 or 450 MB) per request.
   longer for 2–7 points more misses. On Claude Code it has to write 11–30% more,
   which cancels the gain, and misses about double.
 
+**Other drives.** The answer depends on one number: sequential endurance divided
+by random endurance in the drive's spec. I swept that ratio, setting the spare
+space each time so that 4K random writes give a WAF equal to it (6 cases per
+row: 2 traces × 3 models).
+
+| Sequential / random in the spec | WAF of KV cache writes | rating underestimates lifetime by |
+|---|---|---|
+| 1.5 | 1.00–1.02 | 1.5× |
+| 2 | 1.01–1.06 | 1.9–2.0× |
+| 3 | 1.03–1.25 | 2.4–2.9× |
+| 4 | 1.07–1.49 | 2.7–3.7× |
+| 5 | 1.15–1.61 | 3.1–4.4× |
+| 7 | 1.32–1.82 | 3.9–5.3× |
+
+![Underestimate vs. the ratio in the spec](docs/figures/kv_ratio.png)
+
+The bigger the gap in the spec, the more the rating underestimates. To use this,
+find a drive that lists both numbers; most specs only give the random one.
+Besides Micron, a [Western Digital brief](https://documents.sandisk.com/content/dam/asset-library/en_us/assets/public/western-digital/collateral/tech-brief/tech-brief-matching-ssd-endurance-to-common-enterprise-applications.pdf)
+gives the Ultrastar DC SA210 (SATA) as 0.7 DWPD for sequential use and 0.1 for a
+more random workload, a ratio of about 7. With so few digits that is only a rough
+hint, but it points the same way.
+
 How far to trust this:
 
 - The converter gives 125 and 253 drive writes per day on the Qwen trace; the
@@ -402,8 +425,10 @@ How far to trust this:
   4 months for LRU with Kimi-K3 and I get 29 days. I start all sessions within
   one day, and a slower pace would stretch both of my columns alike. The
   ratio between the columns is the more reliable result.
-- The lifetime model trusts one vendor's spec, and that spec calls its values a
-  theoretical maximum. It also takes sequential writes as WAF 1.
+- The days come from one vendor's spec, and that spec calls its values a
+  theoretical maximum. The model also takes sequential writes as WAF 1. If a
+  vendor sets its random rating on the safe side, the ratio is too high, and so
+  is the underestimate.
 - Lifetime uses average wear. In longer runs the most-worn block had 1.2–1.4×
   the average erases; static wear leveling costs 3–6% more WAF.
 - Repeating the trace four times raised WAF by 3–8%. Other random start times
@@ -414,6 +439,7 @@ How far to trust this:
 ```bash
 python3 scripts/kv_endurance.py qwen qwen_traceA_blksz_16.jsonl   # from alibaba-edu/qwen-bailian-usagetraces-anon
 python3 scripts/kv_endurance.py cc traces.jsonl                   # from semianalysisai/cc-traces-weka-062126 (1.8 GB)
+uv run scripts/plots.py                                           # kv_ratio.png
 ```
 
 ### Synthetic workloads
