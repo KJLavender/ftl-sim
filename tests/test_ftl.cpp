@@ -185,6 +185,32 @@ void test_static_wear_leveling() {
   CHECK(on.waf > off.waf);
 }
 
+// No cold data, only uneven wear left from an earlier phase. Static WL used to
+// park live data on the most-worn block, which GC emptied right away, so the
+// same block was picked again and again (max erases 3x the mean).
+void test_static_wl_without_cold_data() {
+  auto run_case = [](uint32_t delta) {
+    FtlConfig cfg = small_config("greedy", "none", 0.07);
+    cfg.static_wl_delta = delta;
+    cfg.static_wl_period = 4;
+    Ftl ftl(cfg);
+    fill_sequential(ftl);
+    const uint64_t n = ftl.logical_pages();
+    HotColdWorkload uneven(n, 0.1, 1.0, 9);
+    run(ftl, uneven, 3 * n, {true, 2000, 4});
+    SequentialWorkload wl(n, 8);
+    run(ftl, wl, 60 * n, {true, 2000, 4});
+    ftl.check_invariants();
+    return erase_summary(ftl.nand());
+  };
+  EraseSummary off = run_case(0), on = run_case(8);
+  std::printf("    max / mean erases: off %u / %.1f, on %u / %.1f\n", off.max, off.mean,
+              on.max, on.mean);
+  CHECK(on.max <= 1.1 * off.max);
+  CHECK(on.max < 2 * on.mean);
+  CHECK(on.stddev < off.stddev);
+}
+
 void test_death_times() {
   // t=1 W0, t=2 W1, T0, t=3 W1, t=4 W0
   Recording rec;
@@ -617,6 +643,7 @@ int main() {
       {"too-small OP rejected", test_too_small_op_rejected},
       {"analytic model sanity", test_analytic_model_values},
       {"static wear leveling", test_static_wear_leveling},
+      {"static WL without cold data", test_static_wl_without_cold_data},
       {"death times", test_death_times},
       {"replay == streaming run", test_replay_matches_run},
       {"oracle and FDP hints", test_oracle_and_hints},

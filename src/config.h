@@ -32,7 +32,7 @@ struct FtlConfig {
   // Dynamic wear leveling: allocate the free block with the lowest erase count.
   bool wear_aware_alloc = false;
   // Static wear leveling: when max - min erase count exceeds delta, relocate
-  // the least-erased closed block (cold data). 0 = off. Checked every
+  // the least-erased closed block that holds cold data. 0 = off. Checked every
   // static_wl_period GC victims.
   uint32_t static_wl_delta = 0;
   uint32_t static_wl_period = 16;

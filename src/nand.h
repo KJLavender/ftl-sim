@@ -18,6 +18,7 @@ struct BlockInfo {
   int stream = -1;         // write stream that filled this block
   Time open_time = 0;      // logical time when the block was opened
   uint64_t open_seq = 0;   // global open order (strict FIFO tie-break)
+  uint64_t open_erases = 0;  // drive-wide erase count when the block was opened
   Time max_data_time = 0;  // newest host write time of any page in the block
 };
 
