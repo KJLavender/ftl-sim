@@ -126,7 +126,7 @@ def fig_msr_placement():
 def fig_erase():
     """Erase-count spread with wear leveling off, dynamic and static."""
     files = [("off.txt", "off", BLUE), ("dynamic.txt", "dynamic", ORANGE),
-             ("static20.txt", "static (spread ≤ 20)", AQUA)]
+             ("static20.txt", "static (threshold 20)", AQUA)]
     data = []
     for f, label, color in files:
         p = os.path.join(RES, "erase", f)

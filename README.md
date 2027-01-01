@@ -439,7 +439,8 @@ How far to trust this:
   vendor sets its random rating on the safe side, the ratio is too high, and so
   is the underestimate.
 - Lifetime uses average wear. In longer runs the most-worn block had 1.2–1.4×
-  the average erases; static wear leveling costs 3–6% more WAF.
+  the average erases; static wear leveling costs 1–2% more WAF and barely narrows that,
+  because little of this data is truly cold.
 - Repeating the trace four times raised WAF by 3–8%. Other random start times
   for the Claude Code sessions (the trace doesn't have them) moved it by up to 9%.
 - There is no file system, and only the cache uses the drive. A real server
@@ -500,7 +501,7 @@ only, not on real traces.
 
   ![Erase counts](docs/figures/erase.png)
 
-  Dynamic wear leveling does nothing here: it only picks among free blocks, and the blocks holding cold data never become free. Static wear leveling moves the cold data out, so the spread (std) drops from 44.7 to 4.9 for 7% more WAF. Where the cold data goes matters: putting it back with hot data raised WAF from 1.16 to 3.68 in a test; parking it on the most-worn free block kept it at 1.33.
+  Dynamic wear leveling does nothing here: it only picks among free blocks, and the blocks holding cold data never become free. Static wear leveling moves the cold data out, so the spread (std) drops from 44.7 to 5.1 for 7% more WAF. It only moves blocks that stayed untouched while the average block was erased three times; going by erase count alone also moved live data, and with KV cache writes one block wore 4.7× faster than average. Where the cold data goes matters: putting it back with hot data raised WAF from 1.16 to 3.68 in a test; parking it on the most-worn free block kept it at 1.33.
 
 ## Limitations
 

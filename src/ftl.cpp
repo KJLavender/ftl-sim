@@ -203,6 +203,7 @@ Ppn Ftl::append(int stream, Lpn lpn, uint64_t tag, Time data_time) {
     blk.stream = stream;
     blk.open_time = now_;
     blk.open_seq = ++open_seq_;
+    blk.open_erases = nand_.erases();
   }
   ++stats_.nand_writes;
   Ppn ppn = nand_.program(b, lpn, tag, data_time);
@@ -302,12 +303,19 @@ void Ftl::pace_gc() {
 void Ftl::maybe_static_wear_level() {
   // Cold data pins a block at a low erase count; when the spread exceeds
   // delta, move that data out so the young block re-enters circulation.
+  // A low erase count alone doesn't mean the data is cold: the block may just
+  // have been refilled. Parking live data on the most-worn block sends that
+  // block straight back to GC, where it is picked again and wears out alone.
+  // So only take blocks that sat still while the average block was erased
+  // three times (2.5 to 3.5 work about equally well).
+  const uint64_t cold_erases = 3ull * nand_.num_blocks();
   uint32_t max_ec = 0, min_ec = UINT32_MAX;
   BlockId coldest = kInvalidBlock;
   for (BlockId b = 0; b < nand_.num_blocks(); ++b) {
     const BlockInfo& blk = nand_.block(b);
     max_ec = std::max(max_ec, blk.erase_count);
-    if (blk.state == BlockState::kClosed && blk.erase_count < min_ec) {
+    if (blk.state == BlockState::kClosed && blk.erase_count < min_ec &&
+        nand_.erases() - blk.open_erases >= cold_erases) {
       min_ec = blk.erase_count;
       coldest = b;
     }
