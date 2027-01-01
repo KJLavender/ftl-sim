@@ -253,6 +253,8 @@ WAF 只說了 SSD 多寫了多少，沒說 host 的一筆寫入要等多久。`-
 
 規格書上兩個數字差越多，用保固值算就低估越多。要套用的話，得找同時列出這兩個數字的碟，大部分規格書只寫隨機的。除了 Micron，[Western Digital 的技術文件](https://documents.sandisk.com/content/dam/asset-library/en_us/assets/public/western-digital/collateral/tech-brief/tech-brief-matching-ssd-endurance-to-common-enterprise-applications.pdf)也寫到 Ultrastar DC SA210（SATA）循序是 0.7 DWPD，比較隨機的工作負載是 0.1，比值大約 7。數字只有一位，只能當粗略的旁證，但方向一致。
 
+**相關研究。** [LifeKV](https://doi.org/10.1109/IISWC71020.2026.00028)（IISWC 2026）也在看 KV cache 寫入的 WAF，但目的是降低它：把資料依用途分成四類，用 FDP 分開放。我只讀得到摘要，裡面沒有提到 SSD 壽命。摘要說 WAF 平均降了 44.9%（36 種設定的幾何平均）。WAF 不會低於 1，所以它原本的 WAF 平均至少有 1.8，比我主表的 1.05–1.46 高，原因從摘要看不出來。如果 WAF 是 1.8，1 DWPD 的碟用保固值算，壽命會被低估約 2.1 倍，而不是 2.4–3.7 倍。
+
 這些數字可以信到什麼程度：
 
 - 我的轉換工具在 Qwen trace 上算出每天寫 125 和 253 次整碟，論文是 130 和 274。Claude Code 的 LRU 未命中率，我是 4.2%，論文是 4.7%。其他數字差得比較多：論文的 LRU 在 Qwen 聊天上寫入量是我的兩倍，因為我的快取不會重寫 SSD 上還有的資料。
