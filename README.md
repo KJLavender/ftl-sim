@@ -415,6 +415,15 @@ gives the Ultrastar DC SA210 (SATA) as 0.7 DWPD for sequential use and 0.1 for a
 more random workload, a ratio of about 7. With so few digits that is only a rough
 hint, but it points the same way.
 
+**Related work.** [LifeKV](https://doi.org/10.1109/IISWC71020.2026.00028)
+(IISWC 2026) also looks at the WAF of KV cache writes, but to lower it: it sorts
+the data into four groups by how it is used and keeps them apart with FDP. I could
+only read the abstract, which doesn't mention drive lifetime. It reports a 44.9%
+lower WAF on average (geometric mean of 36 setups). Since WAF can't go below 1,
+theirs must have averaged at least 1.8 before the change, higher than the 1.05–1.46
+in my main table. I can't tell why from the abstract. At a WAF of 1.8, the rating
+of the 1 DWPD drive would underestimate lifetime by about 2.1× instead of 2.4–3.7×.
+
 How far to trust this:
 
 - The converter gives 125 and 253 drive writes per day on the Qwen trace; the
